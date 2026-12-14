@@ -1,0 +1,12 @@
+# secrets - NEVER commit
+.env
+
+# raw downloads and the warehouse file are rebuilt by the pipeline
+data/raw/
+warehouse/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
