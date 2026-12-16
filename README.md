@@ -6,20 +6,30 @@ An end-to-end data pipeline that combines German electricity market data with we
 |---|---|
 | **Stakeholder** | An EV owner in Germany on a dynamic (hourly) electricity tariff |
 | **Business question** | When should I charge to pay the least, and how much do wind and solar lower the price? |
-| **Answer delivered as** | Cheapest hours/days/seasons, a price-vs-renewables analysis and a yearly savings calculator |
+| **Answer delivered as** | A 4-page Power BI report: cheapest hours by day type and season, a month × hour heatmap, price vs wind + solar share, and a recommendation |
 | **Period** | Calendar year 2025, hourly, German local time |
+
+## Key findings (2025)
+
+- **Midday is cheapest, the evening peak most expensive.** On workdays, 13:00 averages **5.74 ct/kWh** and 19:00 **14.72 ct/kWh**: charging at midday is about **61 % cheaper**. On weekends, 13:00 drops to **2.06 ct/kWh**.
+- **The best time depends on the season.** In summer, midday is cheapest (solar); in winter the midday dip almost disappears and night is cheapest.
+- **Wind and solar drive the price down.** When they cover under 20 % of demand, the average price is about **13.6 ct/kWh**; above 100 % (more than Germany uses) it is **negative**.
+- **573 hours** in 2025 had a negative wholesale price.
+
+**Recommendation:** charge around midday, especially in summer and at weekends; in winter, charge at night; always avoid 18:00–21:00.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A[SMARD API<br/>prices, generation, load<br/>JSON] --> C[data/raw]
+    A[SMARD API<br/>price, generation, load<br/>JSON] --> C[Python ingestion<br/>data/raw]
     B[Open-Meteo API<br/>weather, 5 cities<br/>JSON] --> C
     R[Public holidays<br/>CSV, own reference data] --> D
     C --> D[(AWS S3<br/>BRONZE<br/>raw, unchanged)]
     D --> E[(DuckDB<br/>SILVER<br/>clean + joined per hour)]
     E --> F[(DuckDB<br/>GOLD<br/>star schema + KPI views)]
-    F --> G[Streamlit<br/>dashboard]
+    F --> G[Parquet export]
+    G --> H[Power BI<br/>report]
 ```
 
 **Medallion layers**
@@ -27,8 +37,9 @@ flowchart LR
 | Layer | Where | What |
 |---|---|---|
 | Bronze | `s3://<bucket>/bronze/` | Raw API answers and CSV exactly as received. Never edited. |
-| Silver | DuckDB schema `silver` | Timestamps fixed, nulls and duplicates removed, 5 cities averaged, everything joined per hour |
+| Silver | DuckDB schema `silver` | Timestamps fixed, empty values and duplicates removed, 5 cities averaged, everything joined per hour |
 | Gold | DuckDB schema `gold` | Star schema (`fact_hourly_energy`, `dim_date`, `dim_hour`) and KPI views |
+| Serving | `powerbi/` | Gold tables exported as Parquet and modelled again as a star schema in Power BI |
 
 ## Star schema (gold)
 
@@ -56,6 +67,7 @@ erDiagram
         timestamp ts_utc
         double price_eur_mwh
         double price_ct_kwh
+        bool is_negative_price
         double wind_onshore_mwh
         double wind_offshore_mwh
         double solar_mwh
@@ -76,32 +88,43 @@ erDiagram
 | [Open-Meteo](https://open-meteo.com) historical API | Temperature, wind speed at 100 m, solar radiation, cloud cover for Hamburg, Berlin, Cologne, Frankfurt, Munich | JSON API | CC BY 4.0 |
 | Own reference file | German nationwide public holidays 2025 | CSV | – |
 
+## Power BI report
+
+| Page | Shows |
+|---|---|
+| When to charge | KPI cards (average, lowest, highest price, negative-price hours), price by hour of day for workdays vs weekends/holidays, season slicer |
+| Price heatmap | Average price per month × hour, coloured from cheap to expensive |
+| Why: wind and sun | Average price by wind + solar share of demand (20 % bands) |
+| Recommendation | Key numbers and the advice for the EV owner |
+
 ## Repository structure
 
 ```
 charge-smart/
-├── README.md                  this file
-├── requirements.txt           Python packages
-├── .env.example               template for your AWS settings (copy to .env)
-├── data/reference/            small static CSV (public holidays)
+├── README.md                    this file
+├── requirements.txt             Python packages
+├── .env.example                 template for your AWS settings (copy to .env)
+├── data/reference/              small static CSV (public holidays)
 ├── src/
-│   ├── config.py              all settings in one place
-│   ├── extract_smard.py       EXTRACT  electricity data  -> data/raw/smard/
-│   ├── extract_weather.py     EXTRACT  weather data      -> data/raw/weather/
-│   ├── load_to_s3.py          LOAD     raw files         -> S3 bronze
-│   ├── transform.py           TRANSFORM runs the SQL files in DuckDB
-│   ├── quality_checks.py      TESTS    8 data quality checks on gold
-│   └── run_pipeline.py        runs all steps in order
+│   ├── config.py                all settings in one place
+│   ├── extract_smard.py         EXTRACT  electricity data  -> data/raw/smard/
+│   ├── extract_weather.py       EXTRACT  weather data      -> data/raw/weather/
+│   ├── load_to_s3.py            LOAD     raw files         -> S3 bronze
+│   ├── transform.py             TRANSFORM runs the SQL files in DuckDB
+│   ├── quality_checks.py        TESTS    8 data quality checks on gold
+│   ├── export_for_powerbi.py    SERVE    gold tables       -> powerbi/data/*.parquet
+│   └── run_pipeline.py          runs all steps in order
 ├── sql/
-│   ├── 01_silver.sql          bronze -> silver (cleaning + joins)
-│   ├── 02_gold_star_schema.sql silver -> gold (star schema)
-│   └── 03_kpis.sql            KPI views
-├── dashboard/app.py           Streamlit dashboard
+│   ├── 01_silver.sql            bronze -> silver (cleaning + joins)
+│   ├── 02_gold_star_schema.sql  silver -> gold (star schema)
+│   └── 03_kpis.sql              KPI views
+├── powerbi/
+│   └── charge_smart.pbix        Power BI report
 └── docs/
-    ├── decisions.md           why each tool / design choice
-    ├── data_dictionary.md     every column explained
-    ├── code_walkthrough.md    file-by-file explanation + likely exam questions
-    └── presentation_outline.md slide plan
+    ├── decisions.md             why each tool / design choice
+    ├── data_dictionary.md       every column explained
+    ├── code_walkthrough.md      file-by-file explanation + likely questions
+    └── presentation_outline.md  slide plan
 ```
 
 ## How to run
@@ -114,14 +137,13 @@ python -m pip install -r requirements.txt
 
 # 2. settings: copy .env.example to .env and fill in bucket + AWS keys
 
-# 3. run the whole pipeline (download -> S3 -> DuckDB -> checks), ~2-3 minutes
+# 3. run the whole pipeline (download -> S3 -> DuckDB -> checks -> Parquet)
 python src/run_pipeline.py
 
-# 4. open the dashboard
-python -m streamlit run dashboard/app.py
+# 4. open powerbi/charge_smart.pbix in Power BI Desktop and click Refresh
 ```
 
-Without AWS (local test only): set `USE_S3=false` in `.env`, the local `data/raw` folder then acts as bronze.
+Without AWS (local test only): set `USE_S3=false` in `.env`; the local `data/raw` folder then acts as bronze.
 
 ## Data quality checks
 
@@ -130,5 +152,12 @@ The pipeline stops if any check fails: unique hours, year complete (≥ 8,700 ho
 ## Limitations
 
 - Prices are **wholesale** day-ahead prices. A household pays grid fees, taxes and VAT on top, but these are mostly fixed per kWh, so the *difference* between hours carries over.
-- Weather is an average of 5 cities, not a full national grid.
 - One year of history describes patterns; it is not a price forecast.
+- Weather is an average of 5 cities, not a full national grid.
+- Each run reloads all raw files from S3 (full load, not incremental).
+
+## Next steps
+
+- Add more years and 15-minute data
+- A forecasting model for tomorrow's cheapest hours from the weather forecast (the gold layer already holds price, weather and time features per hour)
+- Schedule the pipeline (e.g. GitHub Actions or Airflow) and load only new files
