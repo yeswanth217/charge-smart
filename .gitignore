@@ -10,3 +10,5 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+# Parquet export for Power BI is rebuilt by the pipeline
+powerbi/data/
